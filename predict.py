@@ -1,49 +1,93 @@
-import os
 import torch
-from PIL import Image
+import torch.nn.functional as F
 from torchvision import transforms
+from PIL import Image
+import numpy as np
+import cv2
+
 from model import build_model
 
 MODEL_PATH = "models/best_model.pth"
 
+# -----------------------------
+# Image Preprocessing Function
+# -----------------------------
+def preprocess_image(img_path):
 
-transform = transforms.Compose([
-    transforms.Resize((224, 224)),
-    transforms.Grayscale(num_output_channels=1),
-    transforms.ToTensor(),
-    transforms.Normalize(mean=[0.5], std=[0.5])
-])
+    # Read image using OpenCV
+    img = cv2.imread(img_path)
 
+    if img is None:
+        raise ValueError("Invalid image path or corrupted image")
+
+    # Convert to grayscale
+    gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+
+    # Auto threshold to handle any background
+    _, thresh = cv2.threshold(
+        gray, 0, 255,
+        cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU
+    )
+
+    # Resize to model input size
+    resized = cv2.resize(thresh, (224, 224))
+
+    # Convert to PIL
+    pil_img = Image.fromarray(resized)
+
+    # Transform to tensor
+    transform = transforms.Compose([
+        transforms.ToTensor(),
+        transforms.Normalize(mean=[0.5], std=[0.5])
+    ])
+
+    tensor = transform(pil_img).unsqueeze(0)
+
+    return tensor
+
+
+# -----------------------------
+# Prediction Function
+# -----------------------------
 def predict(img_path):
-    device = "cuda" if torch.cuda.is_available() else "cpu"
 
-    # If model file missing, return a dummy prediction (so Streamlit doesn't crash)
-    if not os.path.isfile(MODEL_PATH):
-        # dummy fallback — random or fixed result
-        # Use a fixed result so UI shows something predictable
-        return "Non-dyslexic (demo)", 0.42
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
+    # Load model
     model = build_model()
-    state = torch.load(MODEL_PATH, map_location=device)
-
-    # handle possible DataParallel prefix
-    try:
-        model.load_state_dict(state)
-    except Exception:
-        new_state = {}
-        for k,v in state.items():
-            new_state[k.replace("module.", "")] = v
-        model.load_state_dict(new_state)
-
+    model.load_state_dict(torch.load(MODEL_PATH, map_location=device))
     model.to(device)
     model.eval()
 
-    img = Image.open(img_path).convert("RGB")
-    x = transform(img).unsqueeze(0).to(device)
+    # Preprocess input
+    input_tensor = preprocess_image(img_path)
+    input_tensor = input_tensor.to(device)
 
     with torch.no_grad():
-        out = model(x)
-        prob = torch.sigmoid(out)[0].item()
+        output = model(input_tensor)
 
-    label = "Dyslexic" if prob > 0.5 else "Non-dyslexic"
-    return label, prob
+    # ---------------------------------
+    # If model has single output neuron
+    # ---------------------------------
+    if output.shape[1] == 1:
+
+        prob = torch.sigmoid(output).item()
+
+        dys_prob = float(prob)
+        non_dys_prob = float(1 - prob)
+
+        label = "Dyslexic" if prob > 0.5 else "Non-dyslexic"
+
+    # ---------------------------------
+    # If model has 2 output neurons
+    # ---------------------------------
+    else:
+
+        probs = F.softmax(output, dim=1)
+
+        non_dys_prob = float(probs[0][0].item())
+        dys_prob = float(probs[0][1].item())
+
+        label = "Dyslexic" if dys_prob > non_dys_prob else "Non-dyslexic"
+
+    return label, dys_prob, non_dys_prob
