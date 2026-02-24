@@ -1,27 +1,58 @@
 import streamlit as st
-import os, sys
-# ensure project 'src' folder is importable
-ROOT = os.path.dirname(__file__)
-SRC = os.path.join(ROOT, "src")
-if SRC not in sys.path:
-    sys.path.insert(0, SRC)
-
-from predict import predict
-from gradcam_visualize import run_gradcam
 import os
 
-st.title("📘 Dyslexia Detection with Grad-CAM")
+from predict import predict
+from report_generator import generate_report
+from src.gradcam_visualize import run_gradcam
 
-uploaded = st.file_uploader("Upload handwriting image")
+st.set_page_config(page_title="Dyslexia Detection", layout="centered")
 
-if uploaded:
-    with open("temp.jpg", "wb") as f:
-        f.write(uploaded.getbuffer())
+st.title("📘 Dyslexia Detection System")
 
-    label, prob = predict("temp.jpg")
-    st.write("### Prediction:", label)
-    st.write("### Confidence:", prob)
+uploaded_file = st.file_uploader(
+    "Upload handwriting image",
+    type=["jpg", "jpeg", "png"]
+)
 
-    run_gradcam("temp.jpg")
+if uploaded_file is not None:
 
-    st.image("outputs/gradcam/gradcam_result.jpg")
+    temp_path = "temp.jpg"
+
+    with open(temp_path, "wb") as f:
+        f.write(uploaded_file.getbuffer())
+
+    st.image(uploaded_file, width=600)
+
+    # ✅ Correct unpacking
+    label, dys_prob, non_dys_prob = predict(temp_path)
+
+    # 🔒 Absolute safety conversion
+    dys_prob = float(dys_prob)
+    non_dys_prob = float(non_dys_prob)
+
+    st.subheader(f"Prediction: {label}")
+
+    st.write("### Probabilities")
+    st.write(f"Dyslexic: {round(dys_prob * 100, 2)}%")
+    st.write(f"Non-dyslexic: {round(non_dys_prob * 100, 2)}%")
+
+    st.progress(dys_prob)
+
+    if st.button("📄 Generate Report"):
+
+        gradcam_path = run_gradcam(temp_path)
+        # ✅ Correct parameter order
+        report_path = generate_report(
+            label,
+            dys_prob,
+            non_dys_prob,
+            gradcam_path
+        )
+
+        with open(report_path, "rb") as file:
+            st.download_button(
+                label="⬇ Download Report",
+                data=file,
+                file_name="dyslexia_report.pdf",
+                mime="application/pdf"
+            )
